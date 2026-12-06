@@ -1,5 +1,11 @@
 # Verificación de portales por usuario
 
+## Actualización: dashboard de administración, 3 de diciembre de 2026
+
+73 pruebas de Django aprobadas (funciones existentes, catálogo y dashboard) y 3 pruebas de navegador aprobadas. Se comprobaron filtros combinados, importes históricos, permisos, aislamiento entre espacios, paginación, CSV, errores de red y pantallas de 1440, 768 y 390 píxeles. `check` sin incidencias y sin nuevas migraciones de modelos. La verificación utilizó SQLite aislado; conserva tu `.env` para seguir consultando Neon. Instrucciones y alcance en `DASHBOARD_ADMIN.md`.
+
+## Registro de entregas anteriores
+
 - Django 5.2.18, SQLite y Python 3.12 sobre Linux.
 - Migraciones aplicadas correctamente, incluida la migración 0002 para perfiles y asignación de atenciones.
 - `manage.py check`: sin incidencias.

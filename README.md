@@ -62,11 +62,12 @@ Las cuentas comparten los registros de un mismo espacio de demostración: una re
 
 ### Administrador
 
+- Dashboard con filtros combinables por fechas, profesional, servicio, categoría, atención y pago; búsqueda por paciente o folio; gráficos, comparativas, alertas, tabla paginada y exportación CSV compatible con Excel. Consulta **DASHBOARD_ADMIN.md** para el uso y la actualización de una instalación existente.
 - Crear servicios indicando nombre, categoría, descripción, duración y precio.
 - Editar nombres y precios en CLP, y subir, reemplazar o quitar imágenes desde **Servicios**.
 - Eliminar un servicio del catálogo con confirmación, conservando sus atenciones y pagos anteriores.
 
-- Consultar resumen, tablas de solicitudes y gráficos calculados desde SQLite.
+- Consultar resumen, tablas de solicitudes y gráficos calculados desde la base configurada en Django (SQLite o PostgreSQL/Neon).
 - Ver cuentas y pacientes del espacio de demostración.
 - Revisar postulaciones vinculadas a pacientes y descargar sus documentos dentro del espacio.
 - Aprobar una postulación transforma la cuenta paciente en profesional; rechazarla conserva el rol paciente.
@@ -505,6 +506,6 @@ Si usas el entorno virtual del proyecto, sustituye `py` por `.\.venv\Scripts\pyt
 
 `py manage.py test clinical.test_services` ejecuta 17 pruebas de creación, edición, eliminación, acceso por rol, CSRF, imágenes, reintentos, ediciones concurrentes, catálogo vacío y precios históricos. Para ejecutar la batería previa y la nueva usa `py manage.py test clinical.tests clinical.test_services`.
 
-La prueba previa `test_registration_rejects_duplicate_email_case_insensitively` falla también en el ZIP original porque presupone un correo que no está entre las cuentas preparadas por `preparar_demo`. La validación de correos se conserva en el formulario de registro.
+La prueba `test_registration_rejects_duplicate_email_case_insensitively` utiliza ahora el correo de la cuenta creada por `preparar_demo`, para verificar el rechazo de duplicados sin depender de un correo ajeno al conjunto de prueba.
 
-El formulario también se verificó con un DOM simulado, cubriendo navegación, vista previa, creación, categorías nuevas, edición del nombre, guardado, conflicto de edición, confirmación y cancelación de eliminación, catálogo vacío e historial. La revisión visual en un navegador quedó pendiente porque Chromium no está disponible en el entorno de verificación.
+El formulario del catálogo se verificó en la entrega anterior con un DOM simulado, cubriendo navegación, vista previa, creación, categorías nuevas, edición del nombre, guardado, conflicto de edición, confirmación y cancelación de eliminación, catálogo vacío e historial. Las pruebas e instrucciones del nuevo dashboard se describen en **DASHBOARD_ADMIN.md**.

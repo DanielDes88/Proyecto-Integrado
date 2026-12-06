@@ -1,6 +1,6 @@
 from django.contrib import admin
 from django.urls import path
-from clinical import tracking, views
+from clinical import dashboard, tracking, views
 urlpatterns = [
     path("login/", views.login_view, name="login"),
     path("register/", views.register_view, name="registro"),
@@ -12,6 +12,7 @@ urlpatterns = [
     path("api/services/<int:service_id>/", views.service_update_view, name="service_update"),
     path("services/<int:service_id>/image/<uuid:revision>/", views.service_image_view, name="service_image"),
     path("api/state/", views.state_view, name="estado_demo"),
+    path("api/admin/dashboard/", dashboard.admin_dashboard, name="admin_dashboard"),
     path("api/action/", views.action_view, name="accion_demo"),
     path("api/payments/flow/checkout/", views.flow_checkout_view, name="flow_checkout"),
     path("api/payments/flow/confirmation/", views.flow_confirmation_view, name="flow_confirmation"),

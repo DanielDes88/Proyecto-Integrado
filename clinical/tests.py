@@ -756,7 +756,7 @@ class PatientRegistrationTests(TestCase):
     def test_registration_rejects_duplicate_email_case_insensitively(self):
         data = self.registration_data(
             username='another-patient',
-            email='EMILIOXD.7@GMAIL.COM',
+            email=get_user_model().objects.get(username='paciente').email.upper(),
         )
 
         response = self.client.post('/register/', data)
