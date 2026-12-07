@@ -77,7 +77,16 @@ class Appointment(models.Model):
         verbose_name = "atención de demostración"
         constraints = [
             models.UniqueConstraint(fields=["workspace", "payment_key"], name="demo_payment_idempotent"),
-            models.UniqueConstraint(fields=["workspace", "date", "time"], condition=~Q(status="Cancelada"), name="demo_unique_active_slot"),
+            models.UniqueConstraint(
+                fields=["workspace", "professional", "date", "time"],
+                condition=~Q(status="Cancelada") & Q(professional__isnull=False),
+                name="demo_unique_active_slot",
+            ),
+            models.UniqueConstraint(
+                fields=["workspace", "date", "time"],
+                condition=~Q(status="Cancelada") & Q(professional__isnull=True),
+                name="demo_unique_unassigned_slot",
+            ),
             models.CheckConstraint(condition=Q(status__in=["Confirmada","En camino","En atención","Finalizada","Cancelada"]), name="appointment_valid_status"),
         ]
     @property
@@ -166,7 +175,7 @@ class Availability(models.Model):
     end = models.TimeField()
     class Meta:
         ordering = ["id"]
-        constraints = [models.CheckConstraint(condition=Q(end__gt=models.F("start")), name="availability_valid_range"), models.UniqueConstraint(fields=["workspace","weekday","start","end"], name="availability_unique")]
+        constraints = [models.CheckConstraint(condition=Q(end__gt=models.F("start")), name="availability_valid_range"), models.UniqueConstraint(fields=["workspace","professional","weekday","start","end"], name="availability_unique")]
 
 class UserProfile(models.Model):
     ROLES = [('paciente','Paciente'),('profesional','Profesional'),('admin','Administrador')]

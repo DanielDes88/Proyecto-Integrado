@@ -2,6 +2,7 @@ import json
 import logging
 import re
 import uuid
+from datetime import date, timedelta
 from django.conf import settings
 from django.http import JsonResponse, HttpResponse, Http404
 from django.shortcuts import render, redirect
@@ -14,7 +15,8 @@ from django.views.decorators.cache import cache_control, never_cache
 from django.db import IntegrityError, OperationalError, transaction
 from django.urls import reverse
 from django.utils.text import get_valid_filename
-from .demo import workspace, serialize, catalog, act, create_reservation, DemoError, profile
+from django.utils import timezone
+from .demo import workspace, serialize, catalog, act, create_reservation, booking_options, integer, DemoError, profile
 from .document_store import delete_document, read_document, save_document
 from .flow import FlowError, confirm_payment, create_payment, validate_configuration
 from .forms import PatientRegistrationForm, ServiceCreateForm, ServiceDeleteForm, ServiceUpdateForm
@@ -22,6 +24,14 @@ from .models import Applicant, ApplicantDocument, Appointment, ClinicalDocument,
 logger = logging.getLogger(__name__)
 MAX_DOCUMENT_SIZE = 10 * 1024 * 1024
 DOCUMENT_CATEGORIES = {label for value, label in ClinicalDocument.CATEGORIES}
+
+
+def _require_superadmin(user, message):
+    p = profile(user)
+    if p.role != "admin" or p.admin_level != "super_admin":
+        raise DemoError(message, 403)
+    return p
+
 
 @ensure_csrf_cookie
 @never_cache
@@ -47,6 +57,33 @@ def portal(request, role):
 def state_view(request):
     try: return JsonResponse({'state':serialize(workspace(request), request.user), 'services':catalog(include_inactive=True)})
     except DemoError as e: return JsonResponse({'error':e.message},status=e.status)
+
+
+@never_cache
+@require_GET
+def booking_availability_view(request):
+    try:
+        p = profile(request.user)
+        if p.role != "paciente":
+            raise DemoError("Solo un paciente puede consultar horarios de reserva.", 403)
+        service = Service.objects.filter(
+            pk=integer(request.GET.get("service")), is_active=True,
+        ).only("id", "duration").first()
+        if not service:
+            raise DemoError("Servicio no disponible.", 404)
+        try:
+            day = date.fromisoformat(request.GET.get("date", ""))
+        except ValueError:
+            raise DemoError("Fecha inválida.")
+        if day <= timezone.localdate() or day > timezone.localdate() + timedelta(days=365):
+            raise DemoError("Selecciona una fecha desde mañana y dentro del próximo año.")
+        return JsonResponse({"professionals": booking_options(p.workspace, service, day)})
+    except DemoError as error:
+        return JsonResponse({"error": error.message}, status=error.status)
+    except OperationalError:
+        logger.exception("No se pudo consultar la disponibilidad de reservas")
+        return JsonResponse({"error": "No se pudo consultar la disponibilidad. Intenta nuevamente."}, status=503)
+
 
 @never_cache
 @require_GET
@@ -451,8 +488,7 @@ def logout_view(request):
 @require_POST
 def service_update_view(request, service_id):
     try:
-        if profile(request.user).role != "admin":
-            raise DemoError("Solo administración puede modificar los servicios.", 403)
+        _require_superadmin(request.user, "Solo el superadministrador puede modificar el catálogo.")
         if request.content_type != "multipart/form-data":
             raise DemoError("Se requiere un formulario con los datos del servicio.", 415)
         if not Service.objects.filter(pk=service_id, is_active=True).exists():
@@ -504,8 +540,7 @@ def service_image_view(request, service_id, revision):
 @require_POST
 def service_create_view(request):
     try:
-        if profile(request.user).role != "admin":
-            raise DemoError("Solo administración puede crear servicios.", 403)
+        _require_superadmin(request.user, "Solo el superadministrador puede modificar el catálogo.")
         if request.content_type != "multipart/form-data":
             raise DemoError("Se requiere un formulario con los datos del servicio.", 415)
         form = ServiceCreateForm(request.POST, request.FILES)
@@ -545,8 +580,7 @@ def service_create_view(request):
 @require_POST
 def service_delete_view(request, service_id):
     try:
-        if profile(request.user).role != "admin":
-            raise DemoError("Solo administración puede eliminar servicios.", 403)
+        _require_superadmin(request.user, "Solo el superadministrador puede modificar el catálogo.")
         if request.content_type not in {"multipart/form-data", "application/x-www-form-urlencoded"}:
             raise DemoError("Se requiere un formulario con los datos del servicio.", 415)
         form = ServiceDeleteForm(request.POST)

@@ -1,13 +1,16 @@
 """Browser-level tests for client-side behavior that Django tests cannot execute."""
 import re
+import uuid
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.contrib.auth import get_user_model
 from django.contrib.staticfiles.testing import StaticLiveServerTestCase
+from django.test import override_settings
 from django.utils import timezone
 from playwright.sync_api import sync_playwright
 
-from .models import Appointment, DemoWorkspace, Service, UserProfile
+from .models import Appointment, DemoWorkspace, Service, TripLocation, UserProfile
 
 
 class ProfessionalFeesBrowserTests(StaticLiveServerTestCase):
@@ -252,4 +255,182 @@ class ProfessionalFeesBrowserTests(StaticLiveServerTestCase):
         self.assertEqual(
             professional_row.get_by_role("button", name="Volver a paciente").count(),
             0,
+        )
+
+
+class TrackingMapBrowserTests(StaticLiveServerTestCase):
+    def setUp(self):
+        super().setUp()
+        user_model = get_user_model()
+        self.professional = user_model.objects.create_user(
+            username="map-professional",
+            password="MapTest123!",
+            first_name="Profesional",
+            last_name="Prueba",
+        )
+        self.patient = user_model.objects.create_user(
+            username="map-patient",
+            password="MapTest123!",
+        )
+        self.workspace = DemoWorkspace.objects.create()
+        UserProfile.objects.create(
+            user=self.professional,
+            role="profesional",
+            workspace=self.workspace,
+        )
+        UserProfile.objects.create(
+            user=self.patient,
+            role="paciente",
+            workspace=self.workspace,
+        )
+        service = Service.objects.create(
+            name="Servicio de seguimiento",
+            category="Enfermería",
+            price=10_000,
+            duration=30,
+            code="MAP-TEST",
+            description="Servicio creado para la prueba de seguimiento.",
+        )
+        self.appointment = Appointment.objects.create(
+            workspace=self.workspace,
+            patient=self.patient,
+            professional=self.professional,
+            service=service,
+            date=timezone.localdate() + timedelta(days=1),
+            time="08:00",
+            address="Domicilio de demostración",
+            status="En camino",
+            price=service.price,
+            duration=service.duration,
+            paid=True,
+            payment_status="paid",
+        )
+        TripLocation.objects.create(
+            appointment=self.appointment,
+            share_id=uuid.uuid4(),
+            latitude=-33.45,
+            longitude=-70.66,
+            received_at=timezone.now(),
+        )
+
+        self.playwright = sync_playwright().start()
+        self.addCleanup(self.playwright.stop)
+        self.browser = self.playwright.chromium.launch()
+        self.addCleanup(self.browser.close)
+        self.context = self.browser.new_context()
+        self.addCleanup(self.context.close)
+        self.page = self.context.new_page()
+
+    @override_settings(
+        GOOGLE_MAPS_BROWSER_KEY="browser-test-key",
+        GOOGLE_MAPS_MAP_ID="browser-test-map",
+        GOOGLE_MAPS_ROUTES_KEY="routes-test-key",
+    )
+    def test_patient_tracking_map_shows_markers_and_eta_without_google_requests(self):
+        maps_requests = []
+        maps_stub = """
+            (() => {
+                const state = window.__mapsMock = {markers: []};
+                class Map {
+                    constructor(element, options) {
+                        this.element = element;
+                        state.map = this;
+                        state.options = options;
+                        element.dataset.mapInitialized = 'true';
+                    }
+                    setCenter(center) { state.center = center; }
+                    setZoom(zoom) { state.zoom = zoom; }
+                    getBounds() { return null; }
+                    fitBounds(bounds, padding) {
+                        state.fitBounds = bounds.points;
+                        state.padding = padding;
+                    }
+                    panTo(position) { state.center = position; }
+                }
+                class AdvancedMarkerElement {
+                    constructor(options) {
+                        this.title = options.title;
+                        this.position = options.position;
+                        this.map = options.map;
+                        state.markers.push(this);
+                    }
+                }
+                class PinElement {
+                    constructor() { this.element = document.createElement('span'); }
+                }
+                class LatLngBounds {
+                    constructor() { this.points = []; }
+                    extend(point) { this.points.push(point); }
+                }
+                const libraries = {
+                    maps: {Map, LatLngBounds},
+                    marker: {AdvancedMarkerElement, PinElement},
+                };
+                window.google = {maps: {
+                    LatLngBounds,
+                    importLibrary: async (name) => libraries[name],
+                }};
+                const callback = new URL(document.currentScript.src).searchParams.get('callback');
+                window[callback]();
+            })();
+        """
+
+        def mock_google_maps(route):
+            maps_requests.append(route.request.url)
+            route.fulfill(
+                status=200,
+                content_type="application/javascript",
+                body=maps_stub,
+            )
+
+        with patch("clinical.tracking.compute_eta", return_value=360) as compute_eta:
+            self.page.route("https://maps.googleapis.com/maps/api/js**", mock_google_maps)
+            self.page.goto(f"{self.live_server_url}/login/")
+            self.page.get_by_label("Nombre de usuario").fill(self.patient.username)
+            self.page.get_by_label("Contraseña").fill("MapTest123!")
+            self.page.get_by_role("button", name="Iniciar sesión").click()
+            self.page.wait_for_url("**/portal/paciente/")
+            self.page.goto(f"{self.live_server_url}/portal/paciente/#perfil")
+            self.page.locator(".tracking-map[data-map-initialized='true']").wait_for(
+                state="attached"
+            )
+            self.page.wait_for_function("""() => {
+                const status = document.querySelector('.tracking-map-status').textContent;
+                const eta = document.querySelector('.tracking-eta').textContent;
+                return status || eta.includes('Llegada estimada en 6 min.');
+            }""")
+
+        map_state = self.page.evaluate("""() => ({
+            visible: !document.querySelector('.tracking-map').hidden,
+            status: document.querySelector('.tracking-map-status').textContent,
+            options: window.__mapsMock.options,
+            markers: window.__mapsMock.markers.map((marker) => ({
+                title: marker.title,
+                position: marker.position,
+                attached: marker.map === window.__mapsMock.map,
+            })),
+        })""")
+        self.assertTrue(map_state["visible"], map_state["status"])
+        self.assertIn("Llegada estimada en 6 min.", self.page.locator(".tracking-eta").inner_text())
+        self.assertEqual(map_state["options"]["mapId"], "browser-test-map")
+        self.assertEqual(
+            map_state["markers"],
+            [
+                {
+                    "title": "Profesional Prueba",
+                    "position": {"lat": -33.45, "lng": -70.66},
+                    "attached": True,
+                },
+                {
+                    "title": "Destino de la visita",
+                    "position": {"lat": -33.4379, "lng": -70.6505},
+                    "attached": True,
+                },
+            ],
+        )
+        self.assertEqual(len(maps_requests), 1)
+        self.assertIn("key=browser-test-key", maps_requests[0])
+        compute_eta.assert_called_once_with(
+            (-33.45, -70.66),
+            (-33.4379, -70.6505),
         )

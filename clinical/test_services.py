@@ -12,7 +12,7 @@ from django.db import connection
 from django.utils import timezone
 
 from .demo import catalog, create_reservation
-from .models import Appointment, DemoWorkspace, Service, Transaction, UserProfile
+from .models import Appointment, Availability, DemoWorkspace, ProfessionalService, Service, Transaction, UserProfile
 
 
 class ServiceEditingTests(TestCase):
@@ -35,6 +35,16 @@ class ServiceEditingTests(TestCase):
             name="Atención de enfermería", code="CAT-01", category="Enfermería",
             price=15000, description="Servicio para probar la edición del catálogo.",
         )
+        professional = cls.users["catalog-professional"]
+        ProfessionalService.objects.create(professional=professional, service=cls.service)
+        booking_day = timezone.localdate() + timedelta(days=4)
+        Availability.objects.create(
+            workspace=cls.workspace,
+            professional=professional,
+            weekday=["Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado", "Domingo"][booking_day.weekday()],
+            start="09:00",
+            end="18:00",
+        )
 
     def setUp(self):
         self.clients = {}
@@ -43,7 +53,7 @@ class ServiceEditingTests(TestCase):
             client.force_login(user)
             client.get("/")
             self.clients[name] = client
-        self.client = self.clients["catalog-admin"]
+        self.client = self.clients["catalog-superadmin"]
         self.url = f"/api/services/{self.service.pk}/"
 
     def image(self, image_format="PNG"):
@@ -87,7 +97,7 @@ class ServiceEditingTests(TestCase):
         anonymous = Client(enforce_csrf_checks=True)
         anonymous.get("/")
         self.assertEqual(self.update(client=anonymous).status_code, 401)
-        self.assertEqual(self.client.post(self.url, {"price": 1}).status_code, 403)
+        self.assertEqual(self.update(client=self.clients["catalog-admin"]).status_code, 403)
         self.assertEqual(self.update(client=self.clients["catalog-superadmin"]).status_code, 200)
 
     def test_price_only_keeps_image_and_removal_returns_to_icon(self):
@@ -154,6 +164,7 @@ class ServiceEditingTests(TestCase):
         self.assertEqual(self.update(price=25000).status_code, 200)
         new = create_reservation(self.workspace, {
             "service": self.service.pk,
+            "professional": self.users["catalog-professional"].pk,
             "date": (timezone.localdate() + timedelta(days=4)).isoformat(),
             "time": "09:00", "address": "Domicilio de demostración",
             "accepted": True, "payment_key": str(uuid.uuid4()),
@@ -248,8 +259,8 @@ class ServiceEditingTests(TestCase):
         anonymous.get("/")
         self.assertEqual(self.create(client=anonymous).status_code, 401)
         self.assertEqual(self.delete(client=anonymous).status_code, 401)
-        self.assertEqual(self.client.post("/api/services/", {}).status_code, 403)
-        self.assertEqual(self.client.post(self.url + "delete/", {}).status_code, 403)
+        self.assertEqual(self.clients["catalog-admin"].post("/api/services/", {}).status_code, 403)
+        self.assertEqual(self.clients["catalog-admin"].post(self.url + "delete/", {}).status_code, 403)
         self.assertEqual(self.delete(client=self.clients["catalog-superadmin"]).status_code, 200)
 
     def test_create_rejects_missing_invalid_or_oversized_fields(self):

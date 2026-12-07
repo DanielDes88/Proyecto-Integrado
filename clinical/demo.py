@@ -3,10 +3,10 @@ import uuid
 from datetime import date, datetime, time, timedelta
 from django.db import transaction
 from django.utils import timezone
-from .models import Service, DemoWorkspace, Appointment, Applicant, Review, Availability, UserProfile, UserRoleChange, TripLocation
+from .models import Service, DemoWorkspace, Appointment, Applicant, Review, Availability, ProfessionalService, UserProfile, UserRoleChange, TripLocation
 
 DAYS = ['Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo']
-TIMES = ['09:00','10:00','11:30','14:00','16:00']
+BOOKING_INTERVAL_MINUTES = 30
 ADDRESSES = ['Domicilio de demostración','Segundo domicilio de demostración']
 COMMENTS = ['La visita fue puntual y la atención muy amable.', 'La atención fue clara y bien organizada.', 'Me gustaría recibir más información antes de la visita.']
 PROFESSIONAL_UNAVAILABLE_NOTICE = 'Esta atención fue cancelada porque el profesional ya no está disponible. Por favor, vuelve a agendar este servicio desde el catálogo.'
@@ -86,6 +86,9 @@ def serialize(w, user):
       'bill':p.bill_sent,
       'bills':list(UserProfile.objects.filter(workspace=w,role='profesional',bill_sent=True).values('user__first_name','user__last_name')) if p.role=='admin' else [],
       'accounts':accounts,
+      'offered_services': list(ProfessionalService.objects.filter(
+          professional=user, service__is_active=True, active=True,
+      ).values_list('service_id', flat=True)) if p.role == 'profesional' else [],
     }
 
 def catalog(include_inactive=False):
@@ -121,6 +124,54 @@ def integer(value):
     except (ValueError,TypeError,OverflowError): raise DemoError('Valor numérico inválido.')
 
 
+def available_slots(w, professional, service, day):
+    weekday = DAYS[day.weekday()]
+    blocks = Availability.objects.filter(
+        workspace=w, professional=professional, weekday=weekday,
+    )
+    appointments = list(
+        Appointment.objects.filter(
+            workspace=w, professional=professional, date=day,
+        ).exclude(status='Cancelada').values_list('time', 'duration')
+    )
+    duration = timedelta(minutes=service.duration)
+    interval = timedelta(minutes=BOOKING_INTERVAL_MINUTES)
+    slots = set()
+    for block in blocks:
+        start = datetime.combine(day, block.start)
+        end = datetime.combine(day, block.end)
+        while start + duration <= end:
+            slot_end = start + duration
+            if all(
+                start >= datetime.combine(day, booked_time) + timedelta(minutes=booked_duration)
+                or slot_end <= datetime.combine(day, booked_time)
+                for booked_time, booked_duration in appointments
+            ):
+                slots.add(start.strftime('%H:%M'))
+            start += interval
+    return sorted(slots)
+
+
+def booking_options(w, service, day):
+    professionals = UserProfile.objects.filter(
+        workspace=w,
+        role='profesional',
+        user__is_active=True,
+        user__offered_services__service=service,
+        user__offered_services__active=True,
+    ).select_related('user').order_by('user__first_name', 'user__last_name', 'user_id')
+    options = []
+    for item in professionals:
+        slots = available_slots(w, item.user, service, day)
+        if slots:
+            options.append({
+            'id': item.user_id,
+            'name': item.user.get_full_name() or item.user.get_username(),
+            'slots': slots,
+            })
+    return options
+
+
 @transaction.atomic
 def create_reservation(w, payload, user):
     if profile(user).role != 'paciente': raise DemoError('Tu perfil no tiene permiso para reservar.',403)
@@ -138,16 +189,23 @@ def create_reservation(w, payload, user):
     except ValueError: raise DemoError('Fecha inválida.')
     if day <= timezone.localdate(): raise DemoError('Elige una fecha desde mañana.')
     if day > timezone.localdate()+timedelta(days=365): raise DemoError('Selecciona una fecha dentro del próximo año.')
-    hour = payload.get('time')
+    try:
+        hour = time.fromisoformat(str(payload.get('time')))
+    except (ValueError, TypeError):
+        raise DemoError('Horario inválido.')
     address = payload.get('address')
-    if hour not in TIMES or address not in ADDRESSES: raise DemoError('Horario o dirección de ejemplo inválidos.')
-    start = datetime.combine(day,time.fromisoformat(hour)); end = start+timedelta(minutes=s.duration)
-    for existing in Appointment.objects.filter(workspace=w,date=day).exclude(status='Cancelada'):
-        other = datetime.combine(day,existing.time)
-        if start < other+timedelta(minutes=existing.duration) and end > other:
-            raise DemoError('El horario se superpone con otra visita. Selecciona otro.',409)
-    professional = UserProfile.objects.filter(workspace=w,role='profesional',user__is_active=True).select_related('user').first()
+    if address not in ADDRESSES: raise DemoError('Dirección de ejemplo inválida.')
+    professional = UserProfile.objects.select_for_update().filter(
+        workspace=w, role='profesional', user_id=integer(payload.get('professional')),
+        user__is_active=True,
+    ).select_related('user').first()
     if not professional: raise DemoError('No hay un profesional disponible.',409)
+    if not ProfessionalService.objects.filter(
+        professional=professional.user, service=s, active=True,
+    ).exists():
+        raise DemoError('El profesional seleccionado no ofrece este servicio.',409)
+    if hour.strftime('%H:%M') not in available_slots(w, professional.user, s, day):
+        raise DemoError('El horario ya no está disponible. Selecciona otro.',409)
     return Appointment.objects.create(
         workspace=w,patient=user,professional=professional.user,service=s,date=day,time=hour,
         address=address,price=s.price,duration=s.duration,payment_key=key,
@@ -162,7 +220,7 @@ def act(w, payload, user):
     action = payload.get('action')
     actions = {
         'paciente': {'cancel','review'},
-        'profesional': {'advance','slot_add','slot_remove','bill'},
+        'profesional': {'advance','slot_add','slot_remove','bill','service_offer_set'},
         'admin': {'approve','reject','review_approve'},
     }
     if action == 'set_user_role':
@@ -274,6 +332,19 @@ def act(w, payload, user):
     elif action == 'slot_remove':
         removed,_ = Availability.objects.filter(workspace=w,professional=user,pk=integer(payload.get('id'))).delete()
         if not removed: raise DemoError('Bloque no encontrado.',404)
+    elif action == 'service_offer_set':
+        service = Service.objects.select_for_update().filter(
+            pk=integer(payload.get('service_id')), is_active=True,
+        ).first()
+        if not service: raise DemoError('Servicio no disponible.',404)
+        active = payload.get('active')
+        if not isinstance(active, bool): raise DemoError('Selecciona un estado válido.')
+        offering, created = ProfessionalService.objects.select_for_update().get_or_create(
+            professional=user, service=service, defaults={'active': active},
+        )
+        if not created and offering.active != active:
+            offering.active = active
+            offering.save(update_fields=['active'])
     elif action == 'bill':
         if not allowed_appointments(w,user).filter(status='Finalizada').exists(): raise DemoError('No hay honorarios por atenciones finalizadas.')
         p = profile(user); p.bill_sent = True; p.save(update_fields=['bill_sent'])

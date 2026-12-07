@@ -10,6 +10,8 @@ let page='inicio',sub='',search='',category='';const modal=$('#modal');
 let documents=[],documentsLoaded=false,documentsLoading=false,documentsError='';
 let selectedDocumentFile=null;
 let filePickerOpen=false;
+let bookingProfessionals=[];
+let bookingAvailabilityRequest=0;
 const dateLabel=v=>new Date(v+'T12:00:00').toLocaleDateString('es-CL',{day:'numeric',month:'short'});
 const badge=s=>`<span class="badge ${s==='Cancelada'||s==='Rechazado'||s==='Pago rechazado'||s==='Pago cancelado'?'red':s==='Pendiente'||s==='Pago pendiente'?'orange':s==='En camino'||s==='En atención'?'blue':''}">${esc(s)}</span>`;
 function toast(t){$('#toast').textContent=t;$('#toast').classList.add('show');clearTimeout(toast.timer);toast.timer=setTimeout(()=>$('#toast').classList.remove('show'),3500)}
@@ -17,6 +19,10 @@ function heading(eyebrow,title,desc,action=''){return `<div class="intro"><div><
 const stat=(icon,n,label)=>`<div class="stat"><div class="symbol">${icon}</div><div><strong>${n}</strong><small>${label}</small></div></div>`;
 function activeServices() {
     return services.filter(service => service.is_active !== false);
+}
+
+function canManageCatalog() {
+    return role === 'admin' && currentUser.admin_level === 'super_admin';
 }
 
 function serviceCategories() {
@@ -37,8 +43,8 @@ function serviceCard(service) {
   : `<div class="serviceicon" aria-hidden="true">${esc(service.icon)}</div>`;
  let action = '';
  if (role === 'paciente') action = `<button class="button secondary" data-action="reserve" data-id="${service.id}">Agendar ↗</button>`;
- else if (role === 'admin') action = `<div class="service-card-actions"><button class="button secondary" data-action="editService" data-id="${service.id}">Editar servicio</button><button class="textbtn service-delete-button" data-action="deleteService" data-id="${service.id}">Eliminar</button></div>`;
- else action = '<a class="textbtn" href="#disponibilidad">Ver horarios →</a>';
+ else if (canManageCatalog()) action = `<div class="service-card-actions"><button class="button secondary" data-action="editService" data-id="${service.id}">Editar servicio</button><button class="textbtn service-delete-button" data-action="deleteService" data-id="${service.id}">Eliminar</button></div>`;
+ else if (role === 'profesional') action = '<a class="textbtn" href="#disponibilidad">Ver horarios →</a>';
  return `<article class="card service-card" data-service-id="${service.id}">${visual}<div class="meta"><span>${esc(service.category)}</span><span>${esc(service.time)}</span></div><h3>${esc(service.name)}</h3><p>${esc(service.desc)}</p><div class="cardend"><span class="price">${money(service.price)} <small>CLP</small></span>${action}</div></article>`;
 }
 const art=`<div class="heroart" aria-hidden="true"><svg viewBox="0 0 430 340" xmlns="http://www.w3.org/2000/svg"><circle cx="232" cy="169" r="132" fill="#eaf1e1"/><path d="M340 240V118L253 60l-89 58v122" fill="#bdcfb6"/><path d="M151 122 253 50 355 122" fill="none" stroke="#96b492" stroke-width="10" stroke-linecap="round"/><rect x="240" y="125" width="40" height="43" rx="5" fill="#f8faf0"/><path d="M260 125v43m-20-22h40" stroke="#bccdb3" stroke-width="4"/><path d="M52 294c7-36 3-72-12-99 38 5 47 44 38 77 12-37 15-68 41-87 8 55-12 84-39 109" fill="#81a889"/><path d="M111 272v-63c0-30 17-49 43-49s47 18 47 49v63" fill="#187d70"/><ellipse cx="156" cy="126" rx="29" ry="36" fill="#dcad90"/><path d="M127 123c-8-31 14-46 36-38 23 2 30 25 19 45-3-20-18-17-29-32-2 14-12 20-26 25" fill="#354b40"/><path d="M151 165v45m-19-15h38" stroke="#fff" stroke-width="6" stroke-linecap="round"/><path d="m190 209 44 19 31-17" fill="none" stroke="#d6a388" stroke-width="16" stroke-linecap="round"/><path d="M234 280v-43c0-29 15-42 38-42 22 0 40 17 40 42v43" fill="#e6c999"/><ellipse cx="272" cy="163" rx="28" ry="33" fill="#e2b193"/><path d="M244 165c-14-38 27-58 48-25l7 26-15-12-11-21c-6 18-19 19-29 20" fill="#8d9b88"/><path d="M310 238v53m-57 0h79" stroke="#56795c" stroke-width="9" stroke-linecap="round"/></svg><div class="artlabel"><span class="circlecheck">✓</span><div><strong>El cuidado comienza cerca de ti</strong><span>Coordina tu próxima visita en un solo lugar.</span></div></div></div>`;
@@ -46,7 +52,9 @@ function home(){return heading('BIENVENIDO A GOCLINICAL','Tu salud, más cerca.'
 function catalog() {
     const categories = serviceCategories();
     if (!categories.includes(category)) category = '';
-    const addButton = '<button class="button" data-action="newService">Agregar servicio</button>';
+    const addButton = canManageCatalog()
+        ? '<button class="button" data-action="newService">Agregar servicio</button>'
+        : '';
     const intro = role === 'admin'
         ? heading('ADMINISTRACIÓN', 'Servicios', 'Administra las prestaciones disponibles en GoClinical.', addButton)
         : heading('CATÁLOGO', 'El cuidado que necesitas.', 'Servicios y precios referenciales para esta demostración.');
@@ -66,6 +74,16 @@ function filteredServices() {
         : '<div class="empty">No hay servicios disponibles en este momento.</div>';
 }
 
+function professionalServices() {
+    const offered = new Set(state.offered_services || []);
+    const cards = activeServices().map(service => {
+        const isOffered = offered.has(service.id);
+        return `<article class="card service-card"><div class="meta"><span>${esc(service.category)}</span><span>${esc(service.time)}</span></div><h3>${esc(service.name)}</h3><p>${esc(service.desc)}</p><div class="cardend"><span class="price">${money(service.price)} <small>CLP · precio del catálogo</small></span><button class="button secondary" data-action="toggleServiceOffer" data-id="${service.id}" data-active="${isOffered}">${isOffered ? 'Dejar de ofrecer' : 'Ofrecer servicio'}</button></div></article>`;
+    }).join('');
+    return heading('MIS PRESTACIONES', 'Servicios que ofrezco', 'Elige del catálogo qué servicios realizas. El precio y la duración son definidos por la clínica.') +
+        `<div class="grid3">${cards || '<div class="empty">No hay servicios activos en el catálogo.</div>'}</div>`;
+}
+
 function tabs(items){return `<div class="tabs" role="tablist" aria-label="Secciones del portal">${items.map(([id,title])=>`<button role="tab" aria-selected="${sub===id}" class="${sub===id?'selected':''}" data-action="sub" data-sub="${id}">${title}</button>`).join('')}</div>`}
 function appointment(a,pro=false){const s=services.find(s=>s.id===a.service),payment=a.paid?'Pago confirmado':a.payment_status==='rejected'?'Pago rechazado':a.payment_status==='cancelled'?'Pago cancelado':'Pago pendiente',review=role==='paciente'?state.reviews.find(r=>r.appointment===a.id):null,notice=role==='paciente'&&a.patient_notice?`<p class="review-comment-help"><strong>Importante:</strong> ${esc(a.patient_notice)}</p>`:'';return `<article class="appointment"><div class="datebox">${dateLabel(a.date)}</div><div style="flex:1"><h3>${esc(s.name)}</h3><p>${dateLabel(a.date)} · ${a.time} h · ${esc(pro?a.patient:a.professional)}</p><p style="margin-top:7px">${a.id} &nbsp; ${badge(a.status)} ${badge(payment)}</p>${notice}${review?`<p class="review-comment-help"><strong>Tu evaluación enviada:</strong> ${'★'.repeat(review.rating)}${'☆'.repeat(5-review.rating)} · ${esc(review.comment)} · Pendiente de aprobación.</p>`:''}</div><div class="actions"><button class="button secondary" data-action="detail" data-id="${a.id}">Ver detalle</button>${pro&&a.paid&&a.status==='En camino'?`<button class="button secondary" type="button" data-share-trip="${a.id}">Compartir ubicación</button>`:''}${pro&&a.paid&&['Confirmada','En camino','En atención'].includes(a.status)?`<button class="button" data-action="advance" data-id="${a.id}">${a.status==='Confirmada'?'En camino':a.status==='En camino'?'Iniciar atención':'Finalizar'}</button>`:''}${role==='paciente'&&!pro&&a.status==='Confirmada'?`<button class="textbtn" data-action="cancel" data-id="${a.id}">Cancelar</button>`:''}${role==='paciente'&&!pro&&a.status==='Finalizada'&&!review?`<button class="button" data-action="review" data-id="${a.id}">Evaluar</button>`:''}</div></article>`}
 function patient(){let content='';if(sub==='perfil')content=`<div class="card"><div class="profilehead"><span class="avatar">CT</span><div><h2>Camila Torres</h2><p class="muted">Paciente de demostración</p></div></div><div class="summary"><div><span>Correo ficticio</span><b>camila@example.invalid</b></div><div><span>Dirección</span><b>Domicilio de demostración</b></div></div><p class="muted">Este perfil es ficticio. No necesitas ingresar información personal para explorar el prototipo.</p></div>`;else{const list=state.appointments.filter(a=>sub==='historial'?['Finalizada','Cancelada'].includes(a.status):!['Finalizada','Cancelada'].includes(a.status));content=list.length?list.map(a=>appointment(a)).join(''):'<div class="empty">No tienes atenciones en esta sección.<br><a class="textbtn" href="#servicios">Explorar servicios →</a></div>'}return heading('PORTAL DEL PACIENTE','Hola, '+esc(currentUser.name.split(' ')[0])+'.','Tus cuidados y próximas visitas, en un solo lugar.',bookButton())+`<div class="stats">${stat('◷',state.appointments.filter(a=>!['Finalizada','Cancelada'].includes(a.status)).length,'Próximas atenciones')}${stat('✓',state.appointments.filter(a=>a.status==='Finalizada').length,'Atenciones finalizadas')}${stat('♡',state.reviews.length,'Evaluaciones enviadas')}</div>`+tabs([['proximas','Próximas atenciones'],['historial','Historial']])+content}
@@ -75,7 +93,43 @@ function render(focus=false){const titles={inicio:'Vista general',servicios:'Cat
 function route(){let next=location.hash.slice(1)||'inicio';if(!['inicio','servicios','paciente','profesional','admin'].includes(next))next='inicio';page=next;sub=({paciente:'proximas',profesional:'agenda',admin:'resumen'})[page]||'';render();window.scrollTo(0,0)}
 function show(content){$('#dialogContent').innerHTML=content;if(!modal.open)modal.showModal();const h=modal.querySelector('h2');if(h){h.id='modalTitle';modal.setAttribute('aria-labelledby','modalTitle')}}
 const modalHead=title=>`<div class="modalhead"><h2>${title}</h2><button type="button" class="close" data-action="close" aria-label="Cerrar ventana">×</button></div>`;
-function reserve(id){if(!activeServices().some(service=>service.id===id)){toast('El servicio ya no está disponible. Revisa el catálogo.');return}show(modalHead('Agenda una atención')+`<p class="muted">1 de 2 · Elige tu servicio y horario.</p><form id="reserveForm"><label for="service">Servicio</label><select id="service" name="service">${activeServices().map(s=>`<option value="${s.id}" ${s.id===id?'selected':''}>${esc(s.name)} · ${money(s.price)}</option>`).join('')}</select><div class="formrow"><div><label for="date">Fecha</label><input type="date" id="date" name="date" required min="${day(1)}" value="${day(1)}"></div><div><label for="time">Horario</label><select id="time" name="time">${['09:00','10:00','11:30','14:00','16:00'].map(t=>`<option>${t}</option>`).join('')}</select></div></div><label for="address">Dirección de ejemplo</label><select id="address" name="address"><option>Domicilio de demostración</option><option>Segundo domicilio de demostración</option></select><div class="notice" style="margin-top:20px">Esta es una simulación académica. No ingreses datos personales ni información médica.</div><label class="checklabel"><input name="consent" type="checkbox" required><span>Entiendo que esta reserva es ficticia y acepto continuar con la demostración.</span></label><div class="modalfoot"><button type="button" class="button secondary" data-action="close">Volver</button><button class="button">Revisar reserva →</button></div></form>`)}
+function updateBookingTimes() {
+ const professionalSelect=$('#professional'),timeSelect=$('#time');
+ if(!professionalSelect||!timeSelect)return;
+ const professional=bookingProfessionals.find(item=>item.id===Number(professionalSelect.value));
+ timeSelect.innerHTML='<option value="">Selecciona un horario</option>';
+ timeSelect.disabled=!professional;
+ if(professional)professional.slots.forEach(slot=>{timeSelect.insertAdjacentHTML('beforeend',`<option value="${esc(slot)}">${esc(slot)}</option>`)});
+}
+async function loadBookingAvailability() {
+ const service=$('#service')?.value,date=$('#date')?.value;
+ const professionalSelect=$('#professional'),timeSelect=$('#time'),status=$('#availabilityStatus');
+ if(!professionalSelect||!timeSelect||!status)return;
+ const request=++bookingAvailabilityRequest;
+ bookingProfessionals=[];
+ professionalSelect.innerHTML='<option value="">Cargando profesionales…</option>';
+ professionalSelect.disabled=true;
+ timeSelect.innerHTML='<option value="">Selecciona un profesional primero</option>';
+ timeSelect.disabled=true;
+ status.textContent='';
+ if(!service||!date){status.textContent='Selecciona un servicio y una fecha para consultar disponibilidad.';return}
+ try{
+  const response=await fetch(`/api/booking/availability/?service=${encodeURIComponent(service)}&date=${encodeURIComponent(date)}`,{credentials:'same-origin',cache:'no-store'});
+  let payload;try{payload=await response.json()}catch{throw new Error('El servidor no respondió correctamente al consultar los horarios.')}
+  if(!response.ok)throw new Error(payload.error||'No se pudo consultar la disponibilidad.');
+  if(request!==bookingAvailabilityRequest)return;
+  bookingProfessionals=payload.professionals;
+  professionalSelect.innerHTML='<option value="">Selecciona un profesional</option>'+bookingProfessionals.map(item=>`<option value="${item.id}">${esc(item.name)}</option>`).join('');
+  professionalSelect.disabled=bookingProfessionals.length===0;
+  status.textContent=bookingProfessionals.length?'Selecciona un profesional para ver sus horarios.':'No hay profesionales con este servicio y horario para la fecha elegida.';
+ }catch(error){
+  if(request!==bookingAvailabilityRequest)return;
+  professionalSelect.innerHTML='<option value="">Disponibilidad no disponible</option>';
+  professionalSelect.disabled=true;
+  status.textContent=error.message||'No se pudo consultar la disponibilidad.';
+ }
+}
+function reserve(id){if(!activeServices().some(service=>service.id===id)){toast('El servicio ya no está disponible. Revisa el catálogo.');return}bookingProfessionals=[];show(modalHead('Agenda una atención')+`<p class="muted">1 de 2 · Elige el servicio, profesional y horario.</p><form id="reserveForm"><label for="service">Servicio</label><select id="service" name="service">${activeServices().map(s=>`<option value="${s.id}" ${s.id===id?'selected':''}>${esc(s.name)} · ${money(s.price)}</option>`).join('')}</select><div class="formrow"><div><label for="date">Fecha</label><input type="date" id="date" name="date" required min="${day(1)}" value="${day(1)}"></div><div><label for="professional">Profesional disponible</label><select id="professional" name="professional" required disabled><option value="">Cargando profesionales…</option></select></div></div><label for="time">Horario disponible</label><select id="time" name="time" required disabled><option value="">Selecciona un profesional primero</option></select><p id="availabilityStatus" class="muted" role="status" aria-live="polite"></p><label for="address">Dirección de ejemplo</label><select id="address" name="address"><option>Domicilio de demostración</option><option>Segundo domicilio de demostración</option></select><div class="notice" style="margin-top:20px">Esta es una simulación académica. No ingreses datos personales ni información médica.</div><label class="checklabel"><input name="consent" type="checkbox" required><span>Entiendo que esta reserva es ficticia y acepto continuar con la demostración.</span></label><div class="modalfoot"><button type="button" class="button secondary" data-action="close">Volver</button><button class="button">Revisar reserva →</button></div></form>`);loadBookingAvailability()}
 let draft=null;
 function detail(id){const a=state.appointments.find(a=>a.id===id);if(!a)return;const s=services.find(s=>s.id===a.service),stages=['Confirmada','En camino','En atención','Finalizada'],payment=a.paid?'Confirmado por Flow':a.payment_status==='rejected'?'Rechazado por Flow':a.payment_status==='cancelled'?'Cancelado en Flow':'Pendiente de confirmación en Flow';show(modalHead('Detalle de atención')+`<p class="muted">${a.id} · ${esc(s.name)}</p>${badge(a.status)}<div class="timeline">${stages.map((x,i)=>`<span class="${i<=stages.indexOf(a.status)?'done':''}">${x}</span>`).join('')}</div><div class="summary"><div><span>Fecha</span><b>${dateLabel(a.date)} · ${a.time}</b></div><div><span>Dirección</span><b>${esc(a.address)}</b></div><div><span>Precio</span><b>${money(a.price)}</b></div><div><span>Pago</span><b>${esc(payment)}</b></div></div><p class="muted">${a.status==='Cancelada'?(a.paid?'La cancelación no inicia un reembolso automático en Flow; requiere revisión administrativa.':'La atención fue cancelada.'): (role==='profesional'?'Actualiza el estado desde tu agenda.':'El profesional asignado actualizará el estado de tu atención.')}</p><div class="modalfoot"><button class="button" data-action="close">Entendido</button></div>`)}
 let busy=false;
@@ -116,6 +170,7 @@ case'reserve':reserve(Number(id));break;
 case'editService':editService(Number(id));break;
 case'newService':editService();break;
 case'deleteService':deleteService(Number(id));break;
+case'toggleServiceOffer':perform(async()=>{await api('service_offer_set',{service_id:Number(id),active:b.dataset.active!=='true'});render();toast(b.dataset.active==='true'?'Servicio retirado de tus prestaciones.':'Servicio agregado a tus prestaciones.');});break;
 case'close':modal.close();break;
 case'detail':detail(id);break;
 case'cancel':show(modalHead('¿Cancelar esta atención?')+`<p>La visita ${esc(id)} dejará de aparecer entre tus próximas atenciones. El pago simulado quedará pendiente de revisión para devolución.</p><div class="modalfoot"><button class="button secondary" data-action="close">Conservar visita</button><button class="button danger" data-action="confirmCancel" data-id="${esc(id)}">Sí, cancelar</button></div>`);break;
@@ -136,12 +191,14 @@ case'documents':document.querySelector('#documents')?.scrollIntoView({behavior:'
 case'chooseDocumentFile':filePickerOpen=true;$('#documentFile')?.click();break;
 }});
 document.addEventListener('input',e=>{if(e.target.id==='search'){search=e.target.value;$('#catalogResults').innerHTML=filteredServices()}if(e.target.id==='comment'){const counter=$('#reviewCommentCount');if(counter)counter.textContent=`${e.target.value.length}/300`}});
-document.addEventListener('change',e=>{if(e.target.id==='category'){category=e.target.value;$('#catalogResults').innerHTML=filteredServices()}if(e.target.id==='documentFile'){filePickerOpen=false;selectedDocumentFile=e.target.files[0]||selectedDocumentFile;const label=$('#documentFileName');if(label)label.textContent=selectedDocumentFile?.name||'Ningún archivo seleccionado'}});
+document.addEventListener('change',e=>{if(e.target.id==='category'){category=e.target.value;$('#catalogResults').innerHTML=filteredServices()}if(e.target.id==='service'||e.target.id==='date')loadBookingAvailability();if(e.target.id==='professional')updateBookingTimes();if(e.target.id==='documentFile'){filePickerOpen=false;selectedDocumentFile=e.target.files[0]||selectedDocumentFile;const label=$('#documentFileName');if(label)label.textContent=selectedDocumentFile?.name||'Ningún archivo seleccionado'}});
 document.addEventListener('submit',e=>{
  if(['serviceEditForm','serviceDeleteForm'].includes(e.target.id)){e.preventDefault();saveService(e.target);
  }else if(e.target.id==='reserveForm'){e.preventDefault();if(busy)return;const f=new FormData(e.target);if(f.get('date')<day(1)){toast('Selecciona una fecha desde mañana.');return}
- draft={service:Number(f.get('service')),date:f.get('date'),time:f.get('time'),address:f.get('address'),accepted:f.get('consent')==='on',payment_key:paymentId()};const s=services.find(s=>s.id===draft.service);
- show(modalHead('Confirma tu reserva')+`<p class="muted">2 de 2 · Revisa los datos y continúa al pago.</p><div class="summary"><div><span>Servicio</span><b>${esc(s.name)}</b></div><div><span>Fecha</span><b>${dateLabel(draft.date)} · ${esc(draft.time)}</b></div><div><span>Total</span><strong>${money(s.price)}</strong></div></div><div class="notice">Continuarás a la plataforma segura de Flow en ambiente sandbox. No se aceptan datos de tarjetas en GoClinical.</div><p id="paymentState" role="status"></p><div class="modalfoot"><button class="button secondary" data-action="close">Volver</button><button class="button" data-action="pay">Pagar con Flow →</button></div>`);
+ const professionalId=Number(f.get('professional')),professional=bookingProfessionals.find(item=>item.id===professionalId&&item.slots.includes(f.get('time')));
+ if(!professional){toast('Elige un profesional y horario disponible.');return}
+ draft={service:Number(f.get('service')),professional:professionalId,date:f.get('date'),time:f.get('time'),address:f.get('address'),accepted:f.get('consent')==='on',payment_key:paymentId()};const s=services.find(s=>s.id===draft.service);
+ show(modalHead('Confirma tu reserva')+`<p class="muted">2 de 2 · Revisa los datos y continúa al pago.</p><div class="summary"><div><span>Servicio</span><b>${esc(s.name)}</b></div><div><span>Profesional</span><b>${esc(professional.name)}</b></div><div><span>Fecha y hora</span><b>${dateLabel(draft.date)} · ${esc(draft.time)}</b></div><div><span>Total</span><strong>${money(s.price)}</strong></div></div><div class="notice">Continuarás a la plataforma segura de Flow en ambiente sandbox. No se aceptan datos de tarjetas en GoClinical.</div><p id="paymentState" role="status"></p><div class="modalfoot"><button class="button secondary" data-action="close">Volver</button><button class="button" data-action="pay">Pagar con Flow →</button></div>`);
  }else if(e.target.id==='professionalApplicationForm'){e.preventDefault();if(busy)return;const form=e.target;const files=[form.elements.credential.files[0],form.elements.cv.files[0]];if(files.some(file=>!file)){toast('Adjunta el título o certificado y el currículum vitae.');return}if(files.some(file=>file.size>10*1024*1024)){toast('Cada documento debe pesar como máximo 10 MiB.');return}perform(async()=>{const response=await fetch('/api/applications/',{method:'POST',credentials:'same-origin',headers:{'X-CSRFToken':csrf()},body:new FormData(form)});let payload;try{payload=await response.json()}catch{throw new Error('El servidor no respondió correctamente al enviar la postulación.')}if(!response.ok)throw new Error(payload.error||'No se pudo enviar la postulación.');await refresh();render();toast('Postulación enviada. La clínica revisará tus antecedentes.');});
  }else if(e.target.id==='slotForm'){e.preventDefault();const f=new FormData(e.target);perform(async()=>{await api('slot_add',{weekday:f.get('weekday'),from:f.get('from'),to:f.get('to')});render();toast('Disponibilidad guardada.');});
  }else if(e.target.id==='reviewForm'){e.preventDefault();const f=new FormData(e.target);const id=e.target.dataset.id;const rating=Number(f.get('rating'));const comment=String(f.get('comment')||'').trim();if(!rating){$('#reviewRatingStatus').textContent='Selecciona una puntuación antes de enviar.';$('#reviewForm .review-star').focus();return}if(!comment){toast('Escribe un comentario sobre la atención.');$('#comment').focus();return}perform(async()=>{await api('review',{id,rating,comment});modal.close();render();toast('Evaluación enviada a moderación.');});
@@ -201,7 +258,7 @@ function profilePage(){
 function help(){return heading('CENTRO DE AYUDA','¿Cómo podemos ayudarte?','Información para recorrer este prototipo.')+`<div class="card">${[['¿Cómo funciona el inicio de sesión?','Cada usuario accede a un portal y a acciones específicas de su rol. Para cambiar de cuenta, cierra sesión y vuelve a ingresar.'],['¿Los pagos son reales?','Los pagos se procesan en el ambiente sandbox de Flow, sin cargos reales. No ingreses datos de tarjeta en GoClinical.'],['¿Cómo reviso mis atenciones?','Pacientes: Mis solicitudes. Profesionales: Agendamiento. Administración: Solicitudes de servicio.'],['¿Cómo cancelo o finalizo una visita?','El paciente puede cancelar una visita confirmada. El profesional asignado puede marcar En camino, En atención y Finalizada.'],['¿Cómo se gestionan los comentarios?','El paciente evalúa una atención finalizada. Administración aprueba el comentario antes de que aparezca en las evaluaciones del profesional.'],['Privacidad y alcance','Solo se utilizan datos ficticios. El profesional comparte su ubicación mientras va en camino y el paciente asignado puede consultar el seguimiento. Flow recibe el correo de la cuenta para crear la orden de pago. Usa únicamente documentos ficticios en las cargas. Los diseños se inspiran en los mockups de GoClinical.']].map(([q,a])=>`<details class="helpitem"><summary>${q}</summary><p>${a}</p></details>`).join('')}</div>`}
 function render(focus=false){const allowed=menus[role].map(x=>x[0]);if(!allowed.includes(page))page='inicio';let html='';
  if(page==='inicio')html=role==='paciente'?patientHome():role==='profesional'?professionalHome():adminHome();
- else if(page==='servicios')html=catalog();
+ else if(page==='servicios')html=role==='profesional'?professionalServices():catalog();
  else if(page==='paciente')html=patient();
  else if(page==='postulacion')html=professionalApplicationPage();
  else if(['profesional','disponibilidad','honorarios'].includes(page))html=professional();
@@ -252,7 +309,7 @@ function updateServicePreview(form, service) {
 }
 
 function editService(id = null) {
-    if (role !== 'admin') return;
+    if (!canManageCatalog()) return;
     const creating = id === null;
     const service = creating
         ? {name: '', price: '', image_url: '', icon: '✚', category: '', desc: '', duration: 30}
@@ -311,7 +368,7 @@ function editService(id = null) {
 }
 
 function deleteService(id) {
-    if (role !== 'admin') return;
+    if (!canManageCatalog()) return;
     const service = services.find(item => item.id === id && item.is_active !== false);
     if (!service) {
         modal.close();
@@ -334,7 +391,7 @@ function deleteService(id) {
 }
 
 async function saveService(form) {
-    if (busy || role !== 'admin') return;
+    if (busy || !canManageCatalog()) return;
     const deleting = form.id === 'serviceDeleteForm';
     const creating = !deleting && !form.dataset.id;
     const errorMessage = form.querySelector('.service-save-error');

@@ -412,7 +412,27 @@ La ruta `/` muestra la presentación pública de GoClinical, el catálogo de ser
 
 El checkout usa la API REST oficial de Flow y queda configurado por defecto en `https://sandbox.flow.cl/api`. No cambies la URL a producción durante las pruebas. Para desarrollo local, abre `.env` y completa `FLOW_API_KEY` y `FLOW_SECRET_KEY` con las credenciales de sandbox obtenidas en https://sandbox.flow.cl/app/web/misDatos.php. Django carga ese archivo al iniciar. `.env` está excluido de Git; no copies tus claves a `.env.example` ni las compartas.
 
-Establece también `FLOW_SITE_URL` en `.env` con el origen HTTPS público que usarás para pruebas, sin barra final. Flow necesita llamar a los callbacks; `localhost` no es accesible desde Flow. En desarrollo local, inicia un túnel HTTPS temporal y usa su URL. Conserva `FLOW_API_URL=https://sandbox.flow.cl/api`.
+Establece también `FLOW_SITE_URL` en `.env` con el origen HTTPS público que usarás para pruebas, sin barra final. Flow necesita llamar a los callbacks; `localhost` no es accesible desde Flow. Para probar manualmente desde Windows con un túnel temporal de Cloudflare, usa una base SQLite aislada: no expongas por el túnel una instancia que esté conectada a PostgreSQL u otra base compartida.
+
+1. En la primera terminal, crea y prepara una base de demostración aislada. Conserva abierta esta terminal para mantener `LOAD_TEST_DATABASE`:
+
+   ```powershell
+   $env:LOAD_TEST_DATABASE = Join-Path $env:TEMP ("goclinical-flow-" + [guid]::NewGuid().ToString("N") + ".sqlite3")
+   .\.venv\Scripts\python.exe manage.py migrate --settings=config.loadtest_settings --noinput
+   .\.venv\Scripts\python.exe manage.py preparar_demo --settings=config.loadtest_settings
+   ```
+
+2. En otra terminal, ejecuta `cloudflared tunnel --url http://127.0.0.1:8000` y copia el origen `https://....trycloudflare.com` que muestra el comando. El túnel reintentará mientras Django aún no esté iniciado.
+3. En `.env`, configura `FLOW_SITE_URL` con ese origen sin barra final, añade su hostname a `DJANGO_ALLOWED_HOSTS` y añade el origen completo a `CSRF_TRUSTED_ORIGINS`. Para evitar exponer el servidor de desarrollo con páginas de depuración, establece `DJANGO_DEBUG=0` y una clave privada generada para `DJANGO_SECRET_KEY`.
+4. Vuelve a la primera terminal e inicia Django enlazado solo a la interfaz local y usando la base aislada:
+
+   ```powershell
+   .\.venv\Scripts\python.exe manage.py runserver 127.0.0.1:8000 --settings=config.loadtest_settings --noreload
+   ```
+
+5. Abre la URL `https://....trycloudflare.com` (no `localhost`), inicia sesión como `paciente` y prueba el pago. Mantén ambas terminales abiertas. El Quick Tunnel cambia de URL al reiniciarse; actualiza las tres variables de URL/host y reinicia Django cuando ocurra. Al terminar, detén ambos procesos con Ctrl+C y elimina solo el archivo aislado con `Remove-Item $env:LOAD_TEST_DATABASE`.
+
+Con `DJANGO_DEBUG=0`, Django confía en `X-Forwarded-Proto` para reconocer el HTTPS que termina en Cloudflare; el servidor debe permanecer enlazado a `127.0.0.1`, no a una interfaz pública. Conserva `FLOW_API_URL=https://sandbox.flow.cl/api` y usa solo datos ficticios. El hostname temporal es público mientras el túnel está activo; no lo uses para producción ni para información clínica real.
 
 No publiques ni compartas `FLOW_SECRET_KEY`; no se almacena en la base de datos. `.env.example` muestra las variables requeridas sin credenciales.
 
@@ -507,5 +527,26 @@ Si usas el entorno virtual del proyecto, sustituye `py` por `.\.venv\Scripts\pyt
 `py manage.py test clinical.test_services` ejecuta 17 pruebas de creación, edición, eliminación, acceso por rol, CSRF, imágenes, reintentos, ediciones concurrentes, catálogo vacío y precios históricos. Para ejecutar la batería previa y la nueva usa `py manage.py test clinical.tests clinical.test_services`.
 
 La prueba `test_registration_rejects_duplicate_email_case_insensitively` utiliza ahora el correo de la cuenta creada por `preparar_demo`, para verificar el rechazo de duplicados sin depender de un correo ajeno al conjunto de prueba.
+
+`clinical.tests.RoleTests.test_flow_payment_status_matrix_creates_order_only_when_paid` comprueba el mapeo de estados Flow 1–4 (pendiente, pagado, rechazado y cancelado), el indicador `paid` y que solo el pago aprobado cree una orden médica. `clinical.tests.RoleTests.test_late_flow_callback_cannot_downgrade_paid_appointment` repite una confirmación aprobada y después entrega una notificación pendiente atrasada; comprueba que el pago se mantenga aprobado y no se dupliquen transacciones u órdenes. Para ejecutar ambas sin usar la base indicada en `DATABASE_URL`, configura un archivo SQLite aislado:
+
+```powershell
+$env:LOAD_TEST_DATABASE = Join-Path $env:TEMP ("goclinical-flow-test-" + [guid]::NewGuid().ToString("N") + ".sqlite3")
+.\.venv\Scripts\python.exe manage.py test clinical.tests.RoleTests.test_flow_payment_status_matrix_creates_order_only_when_paid clinical.tests.RoleTests.test_late_flow_callback_cannot_downgrade_paid_appointment --settings=config.loadtest_settings --noinput
+```
+
+`clinical.tests.RoleTests.test_patient_cannot_read_or_cancel_appointment_from_other_workspace` crea una segunda clínica y verifica que su cita sea visible para su paciente, pero no para el paciente de la clínica original, que tampoco puede cancelarla. Ejecútala con una base SQLite aislada:
+
+```powershell
+$env:LOAD_TEST_DATABASE = Join-Path $env:TEMP ("goclinical-workspace-test-" + [guid]::NewGuid().ToString("N") + ".sqlite3")
+.\.venv\Scripts\python.exe manage.py test clinical.tests.RoleTests.test_patient_cannot_read_or_cancel_appointment_from_other_workspace --settings=config.loadtest_settings --noinput
+```
+
+`clinical.tests.ConcurrentReservationTests.test_simultaneous_reservations_for_same_slot_only_create_one` comprueba dos solicitudes concurrentes al checkout para el mismo horario y verifica que solo una cree una reserva; la respuesta de Flow se simula, no se contacta al proveedor. Requiere PostgreSQL con `select_for_update`; se omite al ejecutar con SQLite. La configuración exige un nombre temporal `test_gc_reservation_*`. El comando usa `--keepdb` porque un pooler PostgreSQL puede conservar conexiones ociosas e impedir que Django elimine la base al terminar; la base temporal queda disponible para repetir la prueba con el mismo nombre. Elimínala manualmente cuando ya no la necesites. Ejecuta el comando únicamente contra una instancia PostgreSQL de pruebas que controles, nunca contra producción ni una base compartida.
+
+```powershell
+if (-not $env:DJANGO_TEST_DATABASE_NAME) { $env:DJANGO_TEST_DATABASE_NAME = "test_gc_reservation_" + [guid]::NewGuid().ToString("N") }
+.\.venv\Scripts\python.exe manage.py test clinical.tests.ConcurrentReservationTests.test_simultaneous_reservations_for_same_slot_only_create_one --settings=config.postgres_test_settings --keepdb --noinput
+```
 
 El formulario del catálogo se verificó en la entrega anterior con un DOM simulado, cubriendo navegación, vista previa, creación, categorías nuevas, edición del nombre, guardado, conflicto de edición, confirmación y cancelación de eliminación, catálogo vacío e historial. Las pruebas e instrucciones del nuevo dashboard se describen en **DASHBOARD_ADMIN.md**.

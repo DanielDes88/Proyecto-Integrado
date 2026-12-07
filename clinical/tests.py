@@ -5,18 +5,18 @@ from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from urllib.error import HTTPError
 from urllib.parse import parse_qsl, urlsplit
-from datetime import timedelta
+from datetime import date, datetime, time, timedelta
 from ssl import SSLError
 from threading import Barrier
 from unittest.mock import patch
-from django.test import TestCase, Client, TransactionTestCase, override_settings
+from django.test import TestCase, Client, TransactionTestCase, override_settings, skipUnlessDBFeature
 from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from django.core.cache import cache
 from django.core.files.uploadedfile import SimpleUploadedFile
 from django.utils import timezone
 from .flow import FlowError, _api_request, sign_params
-from .models import Applicant, ApplicantDocument, Appointment, Availability, ClinicalDocument, DemoWorkspace, Service, UserProfile, UserRoleChange, TripLocation
+from .models import Applicant, ApplicantDocument, Appointment, Availability, ClinicalDocument, DemoWorkspace, OrdenMedica, ProfessionalService, Service, Transaction, UserProfile, UserRoleChange, TripLocation
 
 
 class FlowSignatureTests(TestCase):
@@ -53,7 +53,11 @@ class FlowSignatureTests(TestCase):
 
 class RoleTests(TestCase):
     @classmethod
-    def setUpTestData(cls): call_command('preparar_demo', verbosity=0)
+    def setUpTestData(cls):
+        call_command('preparar_demo', verbosity=0)
+        professional = get_user_model().objects.get(username='profesional')
+        for service in Service.objects.filter(is_active=True):
+            ProfessionalService.objects.get_or_create(professional=professional, service=service)
     def setUp(self):
         self.flow_settings=override_settings(FLOW_API_KEY='test-api-key',FLOW_SECRET_KEY='test-secret-key',FLOW_SITE_URL='https://goclinical.example.test')
         self.flow_settings.enable()
@@ -72,7 +76,40 @@ class RoleTests(TestCase):
         c=self.clients['paciente']
         return c.post('/api/payments/flow/checkout/',json.dumps(data),content_type='application/json',HTTP_X_CSRFTOKEN=c.cookies['csrftoken'].value)
     def state(self,role='paciente'):return self.clients[role].get('/api/state/').json()['state']
-    def data(self,**changes):return {'service':Service.objects.first().pk,'date':(timezone.localdate()+timedelta(days=10)).isoformat(),'time':'09:00','address':'Domicilio de demostración','accepted':True,'payment_key':str(uuid.uuid4()),**changes}
+    def data(self,**changes):
+        data = {
+            'service':Service.objects.first().pk,
+            'professional':get_user_model().objects.get(username='profesional').pk,
+            'date':(timezone.localdate()+timedelta(days=10)).isoformat(),
+            'time':'09:00',
+            'address':'Domicilio de demostración',
+            'accepted':True,
+            'payment_key':str(uuid.uuid4()),
+            **changes,
+        }
+        if data['accepted'] is True:
+            service = Service.objects.filter(pk=data['service'], is_active=True).first()
+            day = date.fromisoformat(data['date'])
+            hour = time.fromisoformat(data['time'])
+            if service and day > timezone.localdate():
+                end = (datetime.combine(day, hour) + timedelta(minutes=service.duration)).time()
+                weekday = ['Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo'][day.weekday()]
+                availability = Availability.objects.filter(
+                    workspace=UserProfile.objects.get(user__username='profesional').workspace,
+                    professional_id=data['professional'],
+                    weekday=weekday,
+                )
+                covered = availability.filter(start__lte=hour, end__gte=end).exists()
+                overlaps = availability.filter(start__lt=end, end__gt=hour).exists()
+                if not covered and not overlaps:
+                    Availability.objects.create(
+                        workspace=UserProfile.objects.get(user__username='profesional').workspace,
+                        professional_id=data['professional'],
+                        weekday=weekday,
+                        start=hour,
+                        end=end,
+                    )
+        return data
     def submit_application(self, role='paciente', **changes):
         data={
             'area':'Kinesiología',
@@ -122,6 +159,43 @@ class RoleTests(TestCase):
         self.assertEqual(c.get('/api/state/').json()['state']['appointments'],[])
         a=self.state()['appointments'][0]
         self.assertEqual(c.post('/api/action/',{'action':'cancel','id':a['id']},content_type='application/json').status_code,404)
+    def test_patient_cannot_read_or_cancel_appointment_from_other_workspace(self):
+        other_workspace = DemoWorkspace.objects.create()
+        other_patient = get_user_model().objects.create_user(
+            username='paciente_otro_espacio',
+            password='Demo123456!',
+        )
+        other_professional = get_user_model().objects.create_user(
+            username='profesional_otro_espacio',
+            password='Demo123456!',
+        )
+        UserProfile.objects.create(user=other_patient, role='paciente', workspace=other_workspace)
+        UserProfile.objects.create(user=other_professional, role='profesional', workspace=other_workspace)
+        service = Service.objects.first()
+        other_appointment = Appointment.objects.create(
+            workspace=other_workspace,
+            patient=other_patient,
+            professional=other_professional,
+            service=service,
+            date=timezone.localdate() + timedelta(days=20),
+            time='09:00',
+            address='Domicilio de demostración',
+            price=service.price,
+            duration=service.duration,
+        )
+
+        other_client = Client()
+        other_client.force_login(other_patient)
+        other_appointments = other_client.get('/api/state/').json()['state']['appointments']
+        self.assertIn(other_appointment.code, [appointment['id'] for appointment in other_appointments])
+
+        own_appointments = self.state()['appointments']
+        self.assertNotIn(other_appointment.code, [appointment['id'] for appointment in own_appointments])
+        response = self.post('cancel', id=other_appointment.code)
+        self.assertEqual(response.status_code, 404)
+
+        other_appointment.refresh_from_db()
+        self.assertEqual(other_appointment.status, 'Confirmada')
     def test_professional_assignment_scope(self):
         user=get_user_model().objects.create_user('otropro',password='Demo123456!')
         p=UserProfile.objects.get(user__username='profesional')
@@ -149,6 +223,152 @@ class RoleTests(TestCase):
         appointment.refresh_from_db()
         self.assertTrue(appointment.paid)
         self.assertEqual(appointment.payment_status,'paid')
+    def test_flow_payment_lifecycle_persists_once(self):
+        data = self.data()
+        service = Service.objects.get(pk=data["service"])
+        token = "test-flow-lifecycle"
+        status_data = {
+            "commerceOrder": data["payment_key"],
+            "amount": service.price,
+            "status": 2,
+            "flowOrder": 2468,
+        }
+        responses = [
+            BytesIO(json.dumps({
+                "url": "https://sandbox.flow.cl/flow/init",
+                "token": token,
+                "flowOrder": 2468,
+            }).encode("utf-8")),
+            BytesIO(json.dumps(status_data).encode("utf-8")),
+            BytesIO(json.dumps(status_data).encode("utf-8")),
+        ]
+
+        with patch("clinical.flow.urlopen", side_effect=responses) as flow_request:
+            checkout = self.checkout(**data)
+            self.assertEqual(checkout.status_code, 200)
+            appointment = Appointment.objects.get(payment_key=data["payment_key"])
+            self.assertEqual(
+                checkout.json()["redirect_url"],
+                f"https://sandbox.flow.cl/flow/init?token={token}",
+            )
+            self.assertFalse(appointment.paid)
+            self.assertEqual(appointment.payment_status, "pending")
+            self.assertFalse(Transaction.objects.filter(appointment=appointment).exists())
+            self.assertIsNotNone(appointment.professional_id)
+
+            for _ in range(2):
+                confirmation = self.clients["paciente"].post(
+                    "/api/payments/flow/confirmation/",
+                    {"token": token},
+                )
+                self.assertEqual(confirmation.status_code, 200)
+
+        appointment.refresh_from_db()
+        self.assertTrue(appointment.paid)
+        self.assertEqual(appointment.payment_status, "paid")
+        self.assertEqual(appointment.flow_order, "2468")
+        self.assertEqual(flow_request.call_count, 3)
+
+        self.assertEqual(Transaction.objects.filter(appointment=appointment).count(), 1)
+        payment = Transaction.objects.get(appointment=appointment)
+        self.assertEqual(
+            (payment.flow_token, payment.flow_order, payment.amount, payment.status),
+            (token, "2468", service.price, "paid"),
+        )
+        self.assertEqual(OrdenMedica.objects.filter(appointment=appointment).count(), 1)
+        order = OrdenMedica.objects.get(appointment=appointment)
+        self.assertEqual(order.transaction, payment)
+    def test_late_flow_callback_cannot_downgrade_paid_appointment(self):
+        data = self.data()
+        token = "test-flow-late-callback"
+        payment = {
+            "token": token,
+            "flowOrder": 2468,
+            "payment_url": f"https://sandbox.flow.cl/?token={token}",
+        }
+        with patch("clinical.views.create_payment", return_value=payment):
+            checkout = self.checkout(**data)
+        self.assertEqual(checkout.status_code, 200)
+
+        appointment = Appointment.objects.get(payment_key=data["payment_key"])
+        paid_status = {
+            "commerceOrder": str(appointment.payment_key),
+            "amount": appointment.price,
+            "status": 2,
+            "flowOrder": 2468,
+        }
+        stale_pending_status = {**paid_status, "status": 1, "flowOrder": 1357}
+        with patch(
+            "clinical.flow.get_payment_status",
+            side_effect=[paid_status, paid_status, stale_pending_status],
+        ) as get_payment_status:
+            for _ in range(3):
+                confirmation = self.clients["paciente"].post(
+                    "/api/payments/flow/confirmation/",
+                    {"token": token},
+                )
+                self.assertEqual(confirmation.status_code, 200)
+
+        self.assertEqual(get_payment_status.call_count, 3)
+        appointment.refresh_from_db()
+        self.assertTrue(appointment.paid)
+        self.assertEqual(appointment.payment_status, "paid")
+        self.assertEqual(appointment.flow_order, "2468")
+
+        self.assertEqual(Transaction.objects.filter(appointment=appointment).count(), 1)
+        transaction_record = Transaction.objects.get(appointment=appointment)
+        self.assertEqual(transaction_record.status, "paid")
+        self.assertEqual(transaction_record.flow_order, "2468")
+        self.assertEqual(OrdenMedica.objects.filter(appointment=appointment).count(), 1)
+        order = OrdenMedica.objects.get(appointment=appointment)
+        self.assertEqual(order.transaction, transaction_record)
+    def test_flow_payment_status_matrix_creates_order_only_when_paid(self):
+        cases = [
+            (1, "pending", False),
+            (2, "paid", True),
+            (3, "rejected", False),
+            (4, "cancelled", False),
+        ]
+        service = Service.objects.first()
+
+        for index, (flow_status, expected_status, expected_paid) in enumerate(cases):
+            with self.subTest(flow_status=flow_status):
+                data = self.data(date=(timezone.localdate() + timedelta(days=10 + index)).isoformat())
+                token = f"test-flow-status-{flow_status}"
+                payment = {
+                    "token": token,
+                    "flowOrder": 3000 + index,
+                    "payment_url": f"https://sandbox.flow.cl/?token={token}",
+                }
+                with patch("clinical.views.create_payment", return_value=payment):
+                    checkout = self.checkout(**data)
+                self.assertEqual(checkout.status_code, 200)
+
+                appointment = Appointment.objects.get(payment_key=data["payment_key"])
+                status_data = {
+                    "commerceOrder": str(appointment.payment_key),
+                    "amount": service.price,
+                    "status": flow_status,
+                    "flowOrder": 3000 + index,
+                }
+                with patch("clinical.flow.get_payment_status", return_value=status_data):
+                    confirmation = self.clients["paciente"].post(
+                        "/api/payments/flow/confirmation/",
+                        {"token": token},
+                    )
+
+                self.assertEqual(confirmation.status_code, 200)
+                appointment.refresh_from_db()
+                self.assertEqual(appointment.payment_status, expected_status)
+                self.assertEqual(appointment.paid, expected_paid)
+                self.assertEqual(Transaction.objects.filter(appointment=appointment).count(), 1)
+                transaction_record = Transaction.objects.get(appointment=appointment)
+                self.assertEqual(transaction_record.status, expected_status)
+
+                orders = OrdenMedica.objects.filter(appointment=appointment)
+                self.assertEqual(orders.count(), int(expected_paid))
+                if expected_paid:
+                    self.assertEqual(orders.get().transaction, transaction_record)
     def test_price_and_idempotency(self):
         data=self.data(price=1)
         payment={'token':'test-flow-token','flowOrder':123,'payment_url':'https://sandbox.flow.cl/?token=test-flow-token'}
@@ -711,6 +931,83 @@ class LoginThrottleConcurrencyDiagnosticTests(TransactionTestCase):
         throttled=sum('Demasiados intentos' in response.content.decode() for response in responses)
         self.assertEqual(throttled,0)
         self.assertEqual(cache.get(rate_limit_key),1)
+
+
+@skipUnlessDBFeature("has_select_for_update")
+@override_settings(
+    FLOW_API_KEY="test-api-key",
+    FLOW_SECRET_KEY="test-secret-key",
+    FLOW_SITE_URL="https://goclinical.example.test",
+)
+class ConcurrentReservationTests(TransactionTestCase):
+    def setUp(self):
+        call_command('preparar_demo', verbosity=0)
+        patient = get_user_model().objects.get(username='paciente')
+        professional = get_user_model().objects.get(username='profesional')
+        self.patient_id = patient.pk
+        self.workspace_id = patient.clinical_profile.workspace_id
+        self.professional_id = professional.pk
+        self.service_id = Service.objects.filter(is_active=True).values_list('pk', flat=True).first()
+        self.assertIsNotNone(self.service_id)
+        ProfessionalService.objects.get_or_create(professional=professional, service_id=self.service_id)
+
+    def test_simultaneous_reservations_for_same_slot_only_create_one(self):
+        day = timezone.localdate() + timedelta(days=30)
+        weekday = ['Lunes','Martes','Miércoles','Jueves','Viernes','Sábado','Domingo'][day.weekday()]
+        Availability.objects.get_or_create(
+            workspace_id=self.workspace_id,
+            professional_id=self.professional_id,
+            weekday=weekday,
+            start='09:00',
+            end='13:00',
+        )
+        barrier = Barrier(2)
+        payment_keys = [str(uuid.uuid4()), str(uuid.uuid4())]
+
+        def reserve(payment_key):
+            client = Client(enforce_csrf_checks=True)
+            patient = get_user_model().objects.get(pk=self.patient_id)
+            client.force_login(patient)
+            client.get('/portal/paciente/')
+            barrier.wait(timeout=15)
+            response = client.post(
+                '/api/payments/flow/checkout/',
+                json.dumps({
+                    'service': self.service_id,
+                    'professional': self.professional_id,
+                    'date': day.isoformat(),
+                    'time': '09:00',
+                    'address': 'Domicilio de demostración',
+                    'accepted': True,
+                    'payment_key': payment_key,
+                }),
+                content_type='application/json',
+                HTTP_X_CSRFTOKEN=client.cookies['csrftoken'].value,
+            )
+            return response.status_code
+
+        def fake_create_payment(appointment):
+            token = f"concurrent-{appointment.pk}"
+            return {
+                "token": token,
+                "flowOrder": appointment.pk,
+                "payment_url": f"https://sandbox.flow.cl/?token={token}",
+            }
+
+        with patch("clinical.views.create_payment", side_effect=fake_create_payment) as create_payment:
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                statuses = list(pool.map(reserve, payment_keys))
+
+        self.assertCountEqual(statuses, [200, 409])
+        self.assertEqual(create_payment.call_count, 1)
+        self.assertEqual(
+            Appointment.objects.filter(
+                workspace_id=self.workspace_id,
+                date=day,
+                time='09:00',
+            ).exclude(status='Cancelada').count(),
+            1,
+        )
 
 
 class PatientRegistrationTests(TestCase):

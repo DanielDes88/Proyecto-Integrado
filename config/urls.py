@@ -12,6 +12,7 @@ urlpatterns = [
     path("api/services/<int:service_id>/", views.service_update_view, name="service_update"),
     path("services/<int:service_id>/image/<uuid:revision>/", views.service_image_view, name="service_image"),
     path("api/state/", views.state_view, name="estado_demo"),
+    path("api/booking/availability/", views.booking_availability_view, name="booking_availability"),
     path("api/admin/dashboard/", dashboard.admin_dashboard, name="admin_dashboard"),
     path("api/action/", views.action_view, name="accion_demo"),
     path("api/payments/flow/checkout/", views.flow_checkout_view, name="flow_checkout"),
