@@ -1,0 +1,6 @@
+.report-actions{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+.report-actions .button{display:inline-flex;align-items:center;justify-content:center;min-height:40px;font-size:12px;white-space:nowrap;padding:10px 14px}
+[data-report-download][aria-busy=true]{opacity:.65;cursor:progress}
+.dash-heading>.dash-actions{justify-content:flex-end}
+@media(max-width:1100px){.dash-heading>.dash-actions{justify-content:flex-start}}
+@media(max-width:600px){.intro .report-actions{margin-top:15px}.report-actions .button{font-size:11px;padding:10px 12px}}
