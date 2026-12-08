@@ -1,9 +1,0 @@
-# Flow sandbox credentials from https://sandbox.flow.cl/app/web/misDatos.php
-FLOW_API_KEY=
-FLOW_SECRET_KEY=
-FLOW_API_URL=https://sandbox.flow.cl/api
-
-# Public HTTPS origin for Flow callbacks; localhost is not reachable by Flow.
-# Set this to your temporary tunnel URL, without a trailing slash.
-FLOW_SITE_URL=
-DATABASE_URL="postgresql://neondb_owner:npg_29DPeqwtodQI@ep-bitter-hall-b65g9tv7-pooler.c-2.sa-east-1.aws.neon.tech/goClinical_dev?sslmode=require&channel_binding=require"
